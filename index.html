@@ -249,7 +249,7 @@ table.inv{width:100%;border-collapse:collapse;font-size:14.5px}.inv td,.inv th{p
 
 <section class="view hide" id="v-cargar">
   <h2 style="font-size:clamp(30px,6vw,46px)">Cargá como te salga</h2>
-  <p class="muted" style="margin:8px 0 0">Grabá un audio diciendo tus gastos, sacale foto al ticket o escribilos. La IA los separa y clasifica; vos revisás y guardás. La IA los separa y clasifica; vos revisás y guardás.</p>
+  <p class="muted" style="margin:8px 0 0">Grabá un audio diciendo tus gastos, sacale foto al ticket o escribilos. La IA los separa y clasifica; vos revisás y guardás.</p>
   <div class="ways">
     <button class="way" id="wMic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg><span id="micLbl">Audio</span></button>
     <label class="way" for="fCam"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Cámara</label>
@@ -566,9 +566,10 @@ const clean=it=>{const tipo=it.tipo==="ingreso"?"ingreso":"gasto",list=tipo==="i
 const b64=b=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(",")[1]);r.onerror=rej;r.readAsDataURL(b)});
 async function shrink(f){try{const im=await createImageBitmap(f),k=Math.min(1,1600/Math.max(im.width,im.height)),c=document.createElement("canvas");c.width=im.width*k|0;c.height=im.height*k|0;c.getContext("2d").drawImage(im,0,0,c.width,c.height);return await new Promise(r=>c.toBlob(b=>r(b||f),"image/jpeg",.85))}catch{return f}}
 async function errMsg(r){try{const j=await r.json();return(j.error&&(j.error.message||j.error.type))||"Error "+r.status}catch{return"Error "+r.status}}
-async function geminiModel(){if(ai.model)return ai.model;const r=await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key="+encodeURIComponent(ai.key));if(!r.ok)throw new Error(await errMsg(r));
-  const ms=((await r.json()).models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes("generateContent")).map(m=>m.name.replace("models/","")).filter(n=>/flash/.test(n)&&!/(lite|tts|live|image|audio|preview|exp|thinking|8b)/.test(n)).sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}));
-  if(!ms.length)throw new Error("No encontré un modelo Flash disponible para tu clave");ai.autoModel=ms[0];return ms[0]}
+let gmList=null;async function geminiModels(){if(gmList)return gmList;const r=await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key="+encodeURIComponent(ai.key));if(!r.ok)throw new Error(await errMsg(r));
+  const all=((await r.json()).models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes("generateContent")).map(m=>m.name.replace("models/","")).filter(n=>/^gemini-\d/.test(n)&&/flash/.test(n)&&!/(tts|live|image|audio|exp|thinking|8b|embedding)/.test(n));
+  const score=n=>(/preview/.test(n)?-50:0)+(/lite/.test(n)?-5:0)+parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/)||[0,0])[1])*10;gmList=all.sort((a,b)=>score(b)-score(a));if(!gmList.length)throw new Error("No encontré un modelo Flash disponible para tu clave");return gmList}
+async function geminiModel(){if(ai.model)return ai.model;if(ai.autoModel)return ai.autoModel;const L=await geminiModels();ai.autoModel=L[0];return L[0]}
 async function callAI({system,messages,media=[],json=false}){if(!ai.key)throw{code:"nokey"};
   while(messages.length&&messages[0].role!=="user")messages=messages.slice(1);const last=messages.length-1;
   if(ai.p==="claude"){if(media.some(x=>!x.mime.startsWith("image/")))throw new Error("Claude no escucha audios: usá Gemini o el dictado");
@@ -577,9 +578,10 @@ async function callAI({system,messages,media=[],json=false}){if(!ai.key)throw{co
     if(!r.ok)throw new Error(await errMsg(r));return(await r.json()).content.filter(c=>c.type==="text").map(c=>c.text).join("")}
   const model=await geminiModel(),body={system_instruction:{parts:[{text:system}]},contents:messages.map((m,i)=>({role:m.role==="assistant"?"model":"user",parts:[...(i===last?media.map(x=>({inline_data:{mime_type:x.mime,data:x.data}})):[]),{text:m.content}]}))};
   if(json)body.generationConfig={response_mime_type:"application/json"};
-  const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(ai.key)}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
-  if(!r.ok)throw new Error(await errMsg(r));return((await r.json()).candidates?.[0]?.content?.parts||[]).map(p=>p.text||"").join("")}
-const aiErr=e=>e&&e.code==="nokey"?"Primero cargá tu clave de IA en Metas → Ajustes de IA (abajo de todo).":"La IA respondió con un error: "+(e&&e.message||"desconocido");
+  const go=()=>fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(ai.key)}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});let r;try{r=await go()}catch(e){await new Promise(z=>setTimeout(z,1500));r=await go()}
+  if(!r.ok){const msg=await errMsg(r);if(r.status===429&&/limit: 0/.test(msg)&&!ai.model&&(callAI._n||0)<5){const L=await geminiModels(),nx=L[L.indexOf(model)+1];if(nx){ai.autoModel=nx;local.set("gg_ai",ai);callAI._n=(callAI._n||0)+1;try{return await callAI({system,messages,media,json})}finally{callAI._n--}}}throw new Error(msg)}
+  if(!ai.model&&ai.autoModel){local.set("gg_ai",ai)}return((await r.json()).candidates?.[0]?.content?.parts||[]).map(p=>p.text||"").join("")}
+const aiErr=e=>e&&/Failed to fetch|NetworkError|Load failed|network/i.test(e.message||"")?"No pude conectarme con la IA (se cortó internet o tardó demasiado). Probá de nuevo en unos segundos.":e&&e.code==="nokey"?"Primero cargá tu clave de IA en Metas → Ajustes de IA (abajo de todo).":"La IA respondió con un error: "+(e&&e.message||"desconocido");
 async function runAI(extra,media=[]){const msg=$("#cMsg");$("#parseBtn").disabled=true;msg.textContent=media.length?"La IA está leyendo…":"Procesando…";
   try{const t=await callAI({system:PROMPT(""),messages:[{role:"user",content:extra}],media,json:true});const m=t.match(/\{[\s\S]*\}/),r=JSON.parse(m?m[0]:t);
     const items=(r.items||[]).map(clean).filter(x=>x.monto>0);pending.push(...items);showPend();msg.textContent=items.length?"Revisá y guardá:":"No encontré montos. Probá de nuevo más claro.";if(items.length)$("#txt").value=""}
