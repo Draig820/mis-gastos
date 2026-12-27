@@ -559,7 +559,7 @@ const catOpts=(sel,tipo)=>(tipo==="ingreso"?INC:CATS.map(c=>c[0])).map(c=>`<opti
 const local={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
 async function saveMov(m,q="vos"){const i=movs.findIndex(x=>x.id===m.id);logAdd(q,(i>=0?"Editó ":"Cargó ")+movTxt(m));i>=0?movs[i]=m:movs.push(m);local.set("gg_movs",movs);render()}
 async function delMov(id,q="vos"){const m=movs.find(x=>x.id===id);if(m)logAdd(q,"Borró "+movTxt(m),{mov:m});movs=movs.filter(m=>m.id!==id);local.set("gg_movs",movs);render()}
-function saveCfg(){local.set("gg_cfg",cfg)}
+function saveCfg(){if(!cfgLoaded)return;try{if(!(cfg.cuentas||[]).length){const pv=local.get("gg_cfg",{});if((pv.cuentas||[]).length)local.set("gg_cfg_bak",pv)}}catch{}local.set("gg_cfg",cfg)}
 let ai=local.get("gg_ai",{p:"gemini",key:"",model:""});
 const status=t=>$("#status").textContent=t;
 
@@ -1261,7 +1261,7 @@ $("#repCp").onclick=async()=>{try{await navigator.clipboard.writeText($("#repDoc
 const METS=()=>[...new Set([...(cfg.cuentas||[]).filter(c=>(c.tipo||"cuenta")==="cuenta").map(c=>c.n),...TJN(),"otro"])];
 const ctsOf=m=>m.creado||m.upd||0;
 function saldoDe(c){return acct(c).bal}
-function TJS(){if(!Array.isArray(cfg.tarjetas)||!cfg.tarjetas.length){const o=cfg.tarjeta||{pagoTs:0,resto:0};cfg.tarjetas=[{id:"t0",n:"Tarjeta de crédito",def:true,pagoTs:+o.pagoTs||0,resto:+o.resto||0}];let ch=false;movs.forEach(m=>{if(m.metodo==="crédito"){m.metodo="Tarjeta de crédito";ch=true}});if(ch)try{local.set("gg_movs",movs)}catch{}try{saveCfg()}catch{}}if(!cfg.tarjetas.some(t=>t.def))cfg.tarjetas[0].def=true;return cfg.tarjetas}
+function TJS(){if(!cfgLoaded)return Array.isArray(cfg.tarjetas)&&cfg.tarjetas.length?cfg.tarjetas:[{id:"t0",n:"Tarjeta de crédito",def:true,pagoTs:0,resto:0}];if(!Array.isArray(cfg.tarjetas)||!cfg.tarjetas.length){const o=cfg.tarjeta||{pagoTs:0,resto:0};cfg.tarjetas=[{id:"t0",n:"Tarjeta de crédito",def:true,pagoTs:+o.pagoTs||0,resto:+o.resto||0}];let ch=false;movs.forEach(m=>{if(m.metodo==="crédito"){m.metodo="Tarjeta de crédito";ch=true}});if(ch)try{local.set("gg_movs",movs)}catch{}try{saveCfg()}catch{}}if(!cfg.tarjetas.some(t=>t.def))cfg.tarjetas[0].def=true;return cfg.tarjetas}
 const TJN=()=>TJS().map(t=>t.n);const tjDef=()=>TJS().find(t=>t.def)||TJS()[0];
 const cardOf=met=>met==="crédito"?tjDef():TJS().find(t=>t.n===met);const isCardMet=met=>!!cardOf(met);
 function deudaTj(t,until=Date.now()){return(+t.resto||0)+movs.filter(m=>m.tipo!=="ingreso"&&cardOf(m.metodo)===t&&Math.max(ctsOf(m),m.mt||0)>(+t.pagoTs||0)&&ctsOf(m)<=until).reduce((s,m)=>s+(+m.monto||0),0)}
@@ -1677,6 +1677,14 @@ route();render();
 
 /* ---------- arranque ---------- */
 movs=local.get("gg_movs",[]);const c0=local.get("gg_cfg",{});cfg=normCfg(c0);cfgLoaded=true;setCats();showAI();renderSw();applyTheme();render();
+(async()=>{try{if((cfg.cuentas||[]).length||movs.length<20)return;let src=null,when=0;const bk=local.get("gg_cfg_bak",null);if(bk&&(bk.cuentas||[]).length){src=bk;when=0}
+  if(!src){const ks=(await idb.keys()).filter(k=>/^snap-|^state$/.test(k));const L=[];for(const k of ks){try{const s=await idb.get(k);if(s&&s.cfg&&(s.cfg.cuentas||[]).length)L.push([s.t||0,s.cfg,k])}catch{}}L.sort((a,b)=>b[0]-a[0]);if(L.length){src=L[0][1];when=L[0][0]||0}}
+  if(!src)return;const empty=v=>v==null||(Array.isArray(v)&&!v.length)||(typeof v==="object"&&!Array.isArray(v)&&!Object.keys(v).length)||v===0||v==="";let n=0;
+  const cur=cfg,out={...src};Object.keys(cur).forEach(k=>{const a=src[k],c=cur[k];if(empty(c))return;if(empty(a)){out[k]=c;return}
+    if(k==="cats"){out[k]=(c||[]).some(x=>(x.s||[]).length)?c:a;return}if(k==="tarjeta"||k==="upd")return;
+    if(Array.isArray(a)&&Array.isArray(c)){if(c.every(x=>x&&typeof x==="object"&&x.id)&&a.every(x=>x&&typeof x==="object"&&x.id)){const m=new Map(a.map(x=>[x.id,x]));c.forEach(x=>m.set(x.id,x));out[k]=[...m.values()]}else out[k]=c.length>=a.length?c:a;return}
+    if(a&&c&&typeof a==="object"&&typeof c==="object"&&!Array.isArray(a)){out[k]={...a,...c};return}out[k]=c});cfg=normCfg(out);n=1;
+  if((cfg.cuentas||[]).length){saveCfg();setCats();logAdd("app",`Recuperé tus cuentas y ajustes desde la copia automática${when?" del "+new Date(when).toLocaleDateString("es-AR"):""}`);render();toast(`✓ Recuperé tus ${cfg.cuentas.length} cuentas desde la copia automática${when?" del "+new Date(when).toLocaleDateString("es-AR"):""}`)}}catch(e){console.error(e)}})();
 rehash();showGh();
 (async()=>{const has=movs.length||cfg.metas.length||(cfg.fijos||[]).length||(cfg.deudas||[]).length;
   if(!has){const s=await idb.get("state");if(s&&(s.movs||[]).length){loadState(s,"Recuperó los datos desde la copia interna del celular");status("Recuperé tus datos guardados ✓")}
